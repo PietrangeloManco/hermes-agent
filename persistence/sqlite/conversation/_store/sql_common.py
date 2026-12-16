@@ -97,9 +97,16 @@ _PREVIEW_MERGED_PRIOR_UNWRAPPED_SQL = (f"CASE WHEN SUBSTR({_PREVIEW_MERGED_PRIOR
 _PREVIEW_FORCE_USER_REMAINDER_SQL = _sql_after_marker(_SUMMARY_END_MARKER)
 
 
+# These runtime rows can have role='user' for provider compatibility without being user-authored.
+# Use their stored kind rather than matching notice text, which a user can also type.
+_PREVIEW_NOTICE_KINDS = (
+    "model_switch", "personality_switch", "auto_continue", "async_delegation_complete",
+    "process_complete", "internal_notification", "failed_turn", "hidden",
+)
+_PREVIEW_NOTICE_KINDS_SQL = ", ".join(_sql_literal(kind) for kind in _PREVIEW_NOTICE_KINDS)
+
 # Pure compaction rows are ineligible; force-user-leading and merged carriers only when authentic content survives.
-# A display_kind="hidden" row is model-facing scaffolding the gateway never paints; the preview must not paint it either.
-_PREVIEW_ELIGIBLE_SQL = (f"(COALESCE(m.display_kind, '') <> 'hidden'"
+_PREVIEW_ELIGIBLE_SQL = (f"(COALESCE(m.display_kind, '') NOT IN ({_PREVIEW_NOTICE_KINDS_SQL})"
     f" AND ((NOT {_PREVIEW_STANDALONE_SUMMARY_SQL} AND NOT {_PREVIEW_MERGED_SUMMARY_SQL})"
     f" OR ({_PREVIEW_STANDALONE_SUMMARY_SQL} AND INSTR(m.content, {_sql_literal(_SUMMARY_END_MARKER)}) > 0"
     f" AND LENGTH({_sql_trim_whitespace(_PREVIEW_FORCE_USER_REMAINDER_SQL)}) > 0)"

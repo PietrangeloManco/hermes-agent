@@ -5,6 +5,9 @@ import json
 import pytest
 
 from agent.session_activity import ActivityProvenance, build_activity_snapshot
+from persistence import SessionId
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession, SessionQuery
 from persistence.sqlite.conversation._store.compression import get_compression_chain
 from persistence.sqlite.conversation._store.gateway import list_gateway_sessions
 from persistence.sqlite.conversation._store.messages import append_message, resolve_resume_session_id
@@ -64,6 +67,39 @@ class TestListSessionsRich:
         sessions = list_sessions_rich(db)
         assert len(sessions) == 1
         assert "Help me refactor the auth module" in sessions[0]["preview"]
+
+    @pytest.mark.parametrize("display_kind", [
+        "model_switch", "personality_switch", "auto_continue", "async_delegation_complete",
+        "process_complete", "internal_notification", "failed_turn", "hidden",
+    ])
+    def test_preview_ignores_machine_notices_without_removing_history(self, store, display_kind):
+        sid = SessionId("notice-before-prompt")
+        store.sessions.create(NewSession(sid, "tui"))
+        notice = "[System: The active model for this chat has changed.]"
+        store.messages.append(sid, NewMessage("user", notice, display_kind=display_kind))
+
+        (entry,) = store.sessions.list_sessions(SessionQuery())
+        assert entry.session.message_count == 1
+        (saved,) = store.messages.read_transcript(sid)
+        assert (saved.role, saved.content, saved.display_kind) == ("user", notice, display_kind)
+        assert entry.preview == ""
+        assert store.sessions.previews_for([sid]) == {sid: ""}
+
+        prompt = "What does this setting do?"
+        store.messages.append(sid, NewMessage("user", prompt))
+        (entry,) = store.sessions.list_sessions(SessionQuery())
+        assert entry.preview == prompt
+        assert store.sessions.previews_for([sid]) == {sid: prompt}
+
+    def test_preview_keeps_user_text_that_looks_like_a_notice(self, store):
+        sid = SessionId("authored-system-text")
+        store.sessions.create(NewSession(sid, "tui"))
+        text = "[System: The active model for this chat has changed.]"
+        store.messages.append(sid, NewMessage("user", text))
+
+        (entry,) = store.sessions.list_sessions(SessionQuery())
+        assert entry.preview == text
+        assert store.sessions.previews_for([sid]) == {sid: text}
 
     @pytest.mark.parametrize(
         "unsafe_model_config",
