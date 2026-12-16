@@ -76,6 +76,27 @@ function renderEntered(project: SidebarProjectTree, tree: SidebarProjectTree[], 
   )
 }
 
+it('shows a live session under its nested project folder only', () => {
+  const nested = '/code/app/ui'
+  const project: SidebarProjectTree = {
+    ...localApp,
+    repos: [...localApp.repos, { id: nested, path: nested, label: 'UI', groups: [], sessionCount: 0 }]
+  }
+  const newChat = makeSessionInfo({
+    id: 'nested-chat',
+    title: 'NESTED',
+    connection_id: 'local',
+    cwd: `${nested}/src`,
+    git_repo_root: '/code/app'
+  })
+
+  renderEntered(project, [project], [localChat, newChat])
+  expect(screen.getAllByText('NESTED')).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: 'UI', exact: true }))
+  expect(screen.queryByText('NESTED')).toBeNull()
+  expect(screen.getByText('LOCAL')).toBeTruthy()
+})
+
 describe('projects another gateway owns', () => {
   it('start a new session on the owning gateway profile', () => {
     const tree = withGatewayProjectRows([localApp], [localChat, studioChat], foreignOwner, label)

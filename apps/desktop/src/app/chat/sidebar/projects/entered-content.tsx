@@ -27,6 +27,7 @@ import { PROJECT_SESSION_PAGE, useRevealedRows, useWorkspaceNodeOpen } from './m
 import { SidebarWorkspaceGroup } from './workspace-group'
 import {
   computeProjectPageTail,
+  liveRowsForWorkspace,
   mergeRepoWorktreeGroups,
   overlayRepoLanes,
   type ProjectPageTail,
@@ -61,16 +62,16 @@ export function EnteredProjectContent({
   paging?: { hasMore: boolean; loadingMore: boolean; loadOlder: () => void }
 }) {
   const { t } = useI18n()
+  const liveRowsByRepo = useMemo(
+    () => liveSessions && project.repos.map(repo => liveRowsForWorkspace(repo, project.repos, liveSessions)),
+    [liveSessions, project.repos]
+  )
   const knownSnapshotIds = useMemo(() => new Set(project.sessionIds ?? []), [project.sessionIds])
   const hasMore = Boolean(paging?.hasMore)
   const effectiveHasMore = hasMore || Boolean(project.hasMore)
   const pageTail = useMemo(
     () =>
-      project.pageTail !== undefined
-        ? project.pageTail
-        : effectiveHasMore
-          ? computeProjectPageTail(project)
-          : null,
+      project.pageTail !== undefined ? project.pageTail : effectiveHasMore ? computeProjectPageTail(project) : null,
     [effectiveHasMore, project]
   )
   const loadingMore = Boolean(paging?.loadingMore)
@@ -99,13 +100,13 @@ export function EnteredProjectContent({
 
   return (
     <>
-      {project.repos.map(repo => (
+      {project.repos.map((repo, index) => (
         <RepoFlatSection
           discoveredWorktrees={repo.path ? repoWorktrees?.[repo.path] : undefined}
           hasMore={effectiveHasMore}
           key={repo.id}
           knownSnapshotIds={knownSnapshotIds}
-          liveSessions={liveSessions}
+          liveSessions={liveRowsByRepo?.[index]}
           onNewSession={owned.onNewSession}
           onNewSessionSplit={owned.onNewSessionSplit}
           owner={projectOwnerRoute(project)}
@@ -316,11 +317,7 @@ function RepoFlatSection({
   }
 
   if (!showHeader) {
-    return (
-      <>
-        {body}
-      </>
-    )
+    return <>{body}</>
   }
 
   return (

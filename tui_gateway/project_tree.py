@@ -279,24 +279,55 @@ def _placement_memo(resolve: Optional[Resolve]) -> Callable[[dict], Optional[dic
     return place
 
 
+def _folder_nodes(folders: list[dict]) -> dict[str, dict]:
+    nodes: dict[str, dict] = {}
+    for folder in folders:
+        raw = _field(folder, "path")
+        if key := _path_key(raw):
+            root = raw.rstrip("/\\")
+            nodes.setdefault(key, _repo_node(root, _field(folder, "label") or base_name(root) or root))
+    return nodes
+
+
+def _folder_placement(placement: dict, session: dict, folders: dict[str, dict]) -> dict:
+    """Use the deepest declared cwd folder without changing linked worktree targets."""
+    for target in (_field(session, "cwd"), placement["repo_key"]):
+        segments = _comparison_segments(target)
+        for end in range(len(segments), 0, -1):
+            folder = folders.get("/".join(segments[:end]))
+            if folder is None:
+                continue
+            root = folder["path"]
+            placed = {**placement, "repo_key": root, "repo_label": folder["label"]}
+            if placed["is_main"]:
+                branch = _field(session, "git_branch") or DEFAULT_BRANCH_LABEL
+                placed.update(lane_key=_branch_lane_id(root, branch), lane_path=root)
+            return placed
+    return placement
+
+
 def _build_repos(
         sessions: list[dict], resolve: Optional[Resolve], hydrate: bool, *,
-        include_unplaced: bool = False, include_lane_counts: bool = False) -> list[dict]:
+        folders: Optional[dict[str, dict]] = None, include_unplaced: bool = False,
+        include_lane_counts: bool = False) -> list[dict]:
     """Build the ``repo -> lane -> sessions`` subtree for a set of sessions.
 
     When *include_unplaced* is True (explicit Tier 1 projects), sessions with no cwd or git root
     keep a synthetic folder-less lane so ``projects.project_sessions`` never drops them."""
-    lanes: dict[str, tuple[dict, dict]] = {}  # lane identity -> (group, placement)
+    lanes: dict[tuple[str, str], tuple[dict, dict]] = {}
     unplaced: list[dict] = []
     place = _placement_memo(resolve)
     lane_key = cache(_lane_key)
+    repo_key = cache(_path_key)
     for session in sessions:
         placement = place(session)
         if not placement:
             if include_unplaced:
                 unplaced.append(session)
             continue
-        lane_identity = lane_key(placement["lane_key"])
+        if folders:
+            placement = _folder_placement(placement, session, folders)
+        lane_identity = (repo_key(placement["repo_key"]), lane_key(placement["lane_key"]))
         if lane_identity not in lanes:
             group = dict(zip(_LANE_FIELDS, (placement[k] for k in _PLACEMENT_LANE_KEYS)))
             group["sessions"] = []
@@ -307,10 +338,12 @@ def _build_repos(
         group["sessions"].sort(key=session_order_key, reverse=True)
         if include_lane_counts:
             group["sessionCount"] = len(group["sessions"])
-        repo_key = placement["repo_key"]
-        repo = repos.setdefault(_path_key(repo_key), _repo_node(repo_key, placement["repo_label"]))
+        root = placement["repo_key"]
+        repo = repos.setdefault(repo_key(root), _repo_node(root, placement["repo_label"]))
         repo["groups"].append(group)
         repo["sessionCount"] += len(group["sessions"])
+    for key, folder in (folders or {}).items():
+        repos.setdefault(key, folder)
     repo_list = list(repos.values())
     for repo in repo_list:
         repo["groups"] = sorted(repo["groups"], key=_lane_sort_key)
@@ -331,28 +364,6 @@ def _build_repos(
             "id": NO_PROJECT_ID, "label": NO_PROJECT_LABEL, "path": None,
             "groups": [lane], "sessionCount": len(unplaced)})
     return repo_list
-
-
-def _seed_folder_repos(
-        repos: list[dict], folders: list[dict], resolve: Optional[Resolve]) -> list[dict]:
-    """Ensure every declared project folder shows as a repo, even with 0 sessions (else the
-    entered-project view renders blank); folders covered by a session-derived repo are untouched."""
-    seen = {_path_key(v) for repo in repos for v in (repo.get("id"), repo.get("path")) if v}
-    seeded = list(repos)
-    for folder in folders or []:
-        raw = _field(folder, "path")
-        if not raw:
-            continue
-        info = resolve(raw) if resolve else None
-        root = (info or {}).get("repo_root") or raw.rstrip("/\\")
-        root_key = _path_key(root)
-        if not root_key or root_key in seen:
-            continue
-        seeded.append(_repo_node(root, base_name(root) or root))
-        seen.add(root_key)
-    if len(seeded) != len(repos):
-        _disambiguate_labels(seeded)
-    return seeded
 
 
 class _FolderIndex:
@@ -524,8 +535,8 @@ def build_tree(
         if only_project_id is not None and project["id"] != only_project_id:
             continue
         repos = _build_repos(
-            psessions, resolve, hydrate, include_unplaced=True, include_lane_counts=include_lane_counts)
-        repos = _seed_folder_repos(repos, project.get("folders") or [], resolve)
+            psessions, resolve, hydrate, folders=_folder_nodes(project.get("folders") or []),
+            include_unplaced=True, include_lane_counts=include_lane_counts)
         _record_ordered(project["id"], psessions)
         result.append(_project_node(
             project["id"], project.get("name") or project["id"], project.get("primary_path"), repos,

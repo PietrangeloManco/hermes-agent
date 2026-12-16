@@ -1165,6 +1165,22 @@ export function excludeProjectSessions(
   }
 }
 
+/** A nested workspace owns its live rows, so an ancestor must not also overlay them. */
+export function liveRowsForWorkspace(
+  repo: SidebarWorkspaceTree,
+  repos: readonly SidebarWorkspaceTree[],
+  live: SessionInfo[]
+): SessionInfo[] {
+  const root = repo.path
+  if (!root || repos.length < 2 || !live.length) {
+    return live
+  }
+  const nested = repos.flatMap(({ path }) =>
+    path && pathKey(path) !== pathKey(root) && isPathUnder(root, path) ? [path] : []
+  )
+  return nested.length ? live.filter(row => !nested.some(path => isPathUnder(path, row.cwd ?? ''))) : live
+}
+
 /** Project-level overlay: {@link overlayRepoLanes} across every repo subtree. */
 export function overlayLiveLanes(
   project: SidebarProjectTree,
@@ -1173,9 +1189,7 @@ export function overlayLiveLanes(
   authoritativeOwners: ReadonlyMap<string, string> = NO_OWNERS,
   ownerKey?: SessionOwnerKey
 ): SidebarProjectTree {
-  const shelfActive = (project.shelfSessions ?? []).filter(
-    session => session.is_active && !removed.has(session.id)
-  )
+  const shelfActive = (project.shelfSessions ?? []).filter(session => session.is_active && !removed.has(session.id))
   const combinedLive = shelfActive.length ? uniqueConversations([...live, ...shelfActive], ownerKey) : live
 
   if (project.isNoProject) {
@@ -1194,7 +1208,7 @@ export function overlayLiveLanes(
   const pageTail =
     project.pageTail !== undefined ? project.pageTail : project.hasMore ? computeProjectPageTail(project) : null
   const repos = project.repos.map(repo => {
-    const next = overlayRepoLanes(repo, projectLive, removed, {
+    const next = overlayRepoLanes(repo, liveRowsForWorkspace(repo, project.repos, projectLive), removed, {
       hasMore: project.hasMore,
       knownSnapshotIds,
       pageTail
@@ -1432,10 +1446,7 @@ function repoSessionIds(repos: readonly SidebarWorkspaceTree[]): Set<string> {
  *  Resets cleanly to `freshHead` when the project shrank (possible external deletion on an older page)
  *  or when `freshHead` has zero overlap with previously loaded rows while `freshHead.hasMore` is true
  *  (a >=page-size burst where preserving the old tail cursor would permanently skip the gap). */
-export function mergePagedProjectHead(
-  existing: SidebarProjectTree,
-  freshHead: SidebarProjectTree
-): SidebarProjectTree {
+export function mergePagedProjectHead(existing: SidebarProjectTree, freshHead: SidebarProjectTree): SidebarProjectTree {
   const freshIds = repoSessionIds(freshHead.repos)
   const existingIds = repoSessionIds(existing.repos)
   const hadLoadedTail = existingIds.size > freshIds.size
