@@ -6,7 +6,6 @@ import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { useLocation } from 'react-router'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
-import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
 import { Thread } from '@/components/assistant-ui/thread'
 import { BranchTipProvider } from '@/components/assistant-ui/thread/branch-tip'
 import { TranscriptWindowProvider } from '@/components/assistant-ui/thread/transcript-window'
@@ -40,8 +39,7 @@ import {
   $resumeExhaustedSessionId,
   $sessions,
   getSessionOwnerHint,
-  resolveComposerSessionKey,
-  sessionMatchesStoredId
+  resolveComposerSessionKey
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
@@ -78,7 +76,7 @@ import { isRouteSessionMismatch, routeOwnerForPrimarySession } from './route-ses
 import { useRuntimeMessageRepository } from './runtime-repository'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { useSessionView } from './session-view'
-import { routedSessionIsLoading, threadLoadingState } from './thread-loading'
+import { threadLoadingState } from './thread-loading'
 import {
   backfillOlderTranscriptPage,
   mergeOlderTranscriptPage,
@@ -88,6 +86,7 @@ import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transc
 import { useChatAgentScope } from './use-chat-agent-scope'
 import { useChatBarState } from './use-chat-bar-state'
 import { chatOwnerRoute } from './use-chat-owner'
+import { useRoutedThreadLoading } from './use-thread-loading'
 import { useTranscriptRetention } from './use-transcript-retention'
 
 interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
@@ -625,32 +624,16 @@ const ChatViewContent = memo(function ChatViewContent({
   const landing = useChatLanding(introShown, introHoldsThread, setupChat, introPersonality, introSeed)
   const composerLanding = useComposerLanding(landing.centered, isPrimary, composerScope.target, gatewayOpen)
 
-  // Session is still loading if the route references a session we haven't
-  // resumed yet. Brand-new routed drafts are empty on purpose once a runtime
-  // is bound. A session the list already knows has history must keep the
-  // loader up until a display-authoritative transcript arrives — including
-  // the unproven warm-cache hold, where the runtime is bound but messages
-  // are still suppressed.
-  //
-  // resumeExhausted: the bounded auto-retry in use-route-resume gave up on this
-  // routed session (gateway RPC + REST fallback failed through every attempt).
-  // Suppress the loader and show an explicit error + manual Retry instead of
-  // spinning forever. Gated on the route matching so a stale latch from another
-  // session can't blank the current one.
+  // Show manual Retry only for the route whose automatic resume was exhausted.
   const resumeExhausted = isPrimary && isRoutedSessionView && resumeExhaustedSessionId === routedSessionId
-
-  const routedHasHistory = Boolean(
-    routedSessionId &&
-    sessions.some(session => sessionMatchesStoredId(session, routedSessionId) && sessionShouldHaveTranscript(session))
-  )
-
-  const loadingSession = routedSessionIsLoading({
+  const loadingSession = useRoutedThreadLoading({
     activeSessionId,
-    knownHistory: routedHasHistory,
+    contextSwitching: isPrimary && Boolean(gatewaySwapTarget),
     messagesEmpty,
     resumeExhausted,
     routeSessionMismatch,
-    routedSessionView: isRoutedSessionView
+    routedSessionId,
+    sessions
   })
 
   const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)

@@ -36,7 +36,8 @@ export function routedSessionIsLoading({
   messagesEmpty,
   resumeExhausted,
   routeSessionMismatch,
-  routedSessionView
+  routedSessionView,
+  runtimeSettled = false
 }: {
   activeSessionId: string | null
   knownHistory: boolean
@@ -44,6 +45,7 @@ export function routedSessionIsLoading({
   resumeExhausted: boolean
   routeSessionMismatch: boolean
   routedSessionView: boolean
+  runtimeSettled?: boolean
 }): boolean {
   if (resumeExhausted || !routedSessionView) {
     return false
@@ -57,9 +59,7 @@ export function routedSessionIsLoading({
     return false
   }
 
-  // Brand-new routed drafts are empty on purpose. A session the list already
-  // knows has history must keep the loader up until a display-authoritative
-  // transcript arrives — including the unproven warm-cache hold, where the
-  // runtime is bound but messages are still suppressed.
-  return !activeSessionId || knownHistory
+  // Known history still waits on first load, including an unproven warm cache.
+  // A list refresh alone cannot reopen that wait on a settled empty draft.
+  return !activeSessionId || (knownHistory && !runtimeSettled)
 }
