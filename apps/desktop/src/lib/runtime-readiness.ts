@@ -1,3 +1,8 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
+
+// setup.runtime_check returns this JSON-RPC error while a readiness probe is still running.
+const READINESS_IN_PROGRESS = 5097
+
 export interface SetupStatusSnapshot {
   provider_configured?: boolean
   /** Additive launch-profile fields (newer backends only; absent on older
@@ -35,6 +40,7 @@ export interface RuntimeReadinessSignals {
   setupError: null | string
   runtime: null | RuntimeCheckSnapshot
   runtimeError: null | string
+  runtimePending?: boolean
 }
 
 export interface RuntimeReadinessOptions {
@@ -56,6 +62,7 @@ export interface RuntimeReadinessResult {
   model?: string
   ready: boolean
   reason: null | string
+  runtimePending?: boolean
   source: 'fallback' | 'runtime_check' | 'setup_status'
 }
 
@@ -91,11 +98,12 @@ async function requestWithFallback<T>(
   requestGateway: RuntimeReadinessRequester,
   method: string,
   params?: Record<string, unknown>
-): Promise<{ error: null | string; value: null | T }> {
+): Promise<{ code?: number; error: null | string; value: null | T }> {
   try {
     return { error: null, value: await requestGateway<T>(method, params) }
   } catch (error) {
-    return { error: toErrorMessage(error), value: null }
+    const code = error instanceof JsonRpcGatewayError ? error.code : undefined
+    return { code, error: toErrorMessage(error), value: null }
   }
 }
 
@@ -114,7 +122,8 @@ export async function fetchRuntimeReadinessSignals(
     setup: setup.value,
     setupError: setup.error,
     runtime: runtime.value,
-    runtimeError: runtime.error
+    runtimeError: runtime.error,
+    ...(runtime.code === READINESS_IN_PROGRESS ? { runtimePending: true } : {})
   }
 }
 
@@ -188,8 +197,10 @@ export function interpretRuntimeReadiness(
     }
   }
 
+  const pending = signals.runtimePending ? { runtimePending: true } : {}
   if (typeof setupConfigured === 'boolean') {
     return {
+      ...pending,
       ...route,
       checksDisagree: false,
       ready: setupConfigured,
@@ -201,6 +212,7 @@ export function interpretRuntimeReadiness(
   return {
     ...route,
     checksDisagree: false,
+    ...pending,
     ready: unknownReady,
     reason: unknownReady ? null : (failure.raw ?? defaultReason),
     source: 'fallback'

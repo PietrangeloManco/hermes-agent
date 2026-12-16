@@ -17,6 +17,7 @@ const REFRESH_MS = 60_000
 // A return (focus + visibilitychange fire together; alt-tab bursts repeat them)
 // within this long of a successful read reuses it instead of re-reading.
 const RETURN_FRESH_MS = 20_000
+const MAX_PENDING_RUNTIME_RETRIES = 5
 
 // Re-check delays while the local model server stays down. Each check of an enabled server asks the
 // backend to boot it and waits up to ~8 s; a server that cannot boot (no staged model, crashing
@@ -46,6 +47,7 @@ export function useStatusSnapshot(
     // lifetime is exactly this run's — the same run that clears the status on
     // entry — so the two can never disagree.
     let readinessAnswered = false
+    let pendingRuntimeReads = 0
     // Consecutive "local model server down" verdicts, and when the next re-check is due.
     let localDownStreak = 0
     let localRecheckAt = 0
@@ -78,7 +80,11 @@ export function useStatusSnapshot(
       setInferenceStatus(next)
     }
 
-    const readinessDue = () => !readinessAnswered && Date.now() >= localRecheckAt
+    // A setup verdict may be usable for display without settling a running runtime probe.
+    const readinessDue = () =>
+      pendingRuntimeReads > 0
+        ? pendingRuntimeReads <= MAX_PENDING_RUNTIME_RETRIES
+        : !readinessAnswered && Date.now() >= localRecheckAt
 
     // Status and inference readiness belong to one backend. A source switch
     // can keep gatewayState="open" throughout, so clear the previous source's
@@ -104,12 +110,8 @@ export function useStatusSnapshot(
 
     const scheduleRefresh = () => {
       if (!cancelled) {
-        // Readiness rides the tick only while there is still no authoritative
-        // answer to show. A round that came back a transport fallback leaves a
-        // null status, which reads as "checking" — and the only other triggers
-        // are seams this window may never cross again, so a gateway flap
-        // outliving one seam would pin the chip for good. Once a verdict
-        // exists the tick stays status-only, keeping the ambient poll cheap.
+        // Keep checking on the tick until a verdict exists and any explicitly
+        // pending runtime probe has settled or exhausted its retry budget.
         timer = window.setTimeout(() => void refresh({ readiness: readinessDue() }), REFRESH_MS)
       }
     }
@@ -132,6 +134,9 @@ export function useStatusSnapshot(
       }
 
       readinessReadAt = Date.now()
+      if (change) {
+        pendingRuntimeReads = 0
+      }
 
       if (readinessReading) {
         readinessRerun ||= change
@@ -169,6 +174,7 @@ export function useStatusSnapshot(
       }
 
       const inference = inferenceResult.value
+      pendingRuntimeReads = inference.runtimePending ? pendingRuntimeReads + 1 : 0
 
       if (inference.source !== 'fallback') {
         // runtime_check/setup_status returned an authoritative boolean.

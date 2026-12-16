@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -444,6 +445,52 @@ describe('useStatusSnapshot', () => {
     expect(methods.filter(method => method === 'setup.runtime_check')).toHaveLength(0)
     expect(getStatus).toHaveBeenCalledTimes(3)
     expect(result.current.inferenceStatus).toMatchObject({ ready: true, source: 'runtime_check' })
+  })
+
+  it.each([true, false])('retries a pending runtime probe after setup reports configured=%s', async configured => {
+    let pending = true
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'setup.runtime_check') {
+        if (pending) {
+          throw new JsonRpcGatewayError('readiness check still in progress', { code: 5097 })
+        }
+        return { ok: !configured }
+      }
+      return { provider_configured: configured }
+    })
+    const runtimeChecks = () => requestGateway.mock.calls.filter(([method]) => method === 'setup.runtime_check').length
+    const { result } = renderHook(() => useStatusSnapshot('open', requestGateway as GatewayRequester))
+    await flushAsync()
+    expect(result.current.inferenceStatus).toMatchObject({ ready: configured, source: 'setup_status' })
+    expect(runtimeChecks()).toBe(1)
+
+    pending = false
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(result.current.inferenceStatus).toMatchObject({ ready: !configured, source: 'runtime_check' })
+    expect(runtimeChecks()).toBe(2)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000)
+    })
+    expect(runtimeChecks()).toBe(2)
+  })
+
+  it('bounds ambient retries of an explicitly pending runtime probe', async () => {
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'setup.runtime_check') {
+        throw new JsonRpcGatewayError('readiness check still in progress', { code: 5097 })
+      }
+      return { provider_configured: true }
+    })
+    const runtimeChecks = () => requestGateway.mock.calls.filter(([method]) => method === 'setup.runtime_check').length
+    renderHook(() => useStatusSnapshot('open', requestGateway as GatewayRequester))
+    await flushAsync()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600_000)
+    })
+    expect(runtimeChecks()).toBe(6)
   })
 
   it('clears the "Local model unavailable" notice once the local server recovers', async () => {
